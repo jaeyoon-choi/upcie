@@ -264,6 +264,10 @@ fail:
 
 /**
  * Release one allocation made addressable by dmamem_cuda_noiommu_populate().
+ *
+ * If iommufd_ioas_unmap() fails, the mapping stays in the IOAS until the
+ * iommufd handle is closed; the record is still dropped and its dma-buf fd
+ * closed.
  */
 static inline void
 dmamem_cuda_noiommu_release(void *ctx, struct dmabuf *attach)
@@ -486,6 +490,7 @@ dmamem_from_cuda_noiommu(struct dmamem *dmem, struct cudamem_heap *heap, int va_
 	nm->config = heap->config;
 
 	memset(dmem, 0, sizeof(*dmem));
+	dmem->fd = -1;
 
 	err = dmamem_registry_init(&dmem->registry, DMAMEM_CUDA_REGISTRY_GRANULARITY, va_bits,
 				   dmamem_cuda_registry_range, dmamem_cuda_noiommu_populate,
@@ -495,7 +500,6 @@ dmamem_from_cuda_noiommu(struct dmamem *dmem, struct cudamem_heap *heap, int va_
 		return err;
 	}
 
-	dmem->fd = -1;
 	dmem->base_va = (void *)(uintptr_t)heap->vaddr;
 	dmem->cpu_va = NULL;
 	dmem->size = heap->size;

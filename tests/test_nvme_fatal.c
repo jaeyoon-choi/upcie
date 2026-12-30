@@ -887,7 +887,9 @@ open_fail_expect(enum backing backing)
 	struct nvme_controller ctrlr;
 	struct dmamem_heap heap;
 	struct dmamem dmem;
-	char path[64];
+	char dir[] = "/tmp/upcie-fatal-XXXXXX";
+	char proc_path[64];
+	char path[96];
 	size_t used;
 	int err;
 
@@ -902,8 +904,15 @@ open_fail_expect(enum backing backing)
 
 	switch (backing) {
 	case BACKING_VFIO:
-		snprintf(path, sizeof(path), "/proc/self/fd/%d", g_memfd);
-		err = nvme_controller_open_dmamem_vfio(&ctrlr, &vfio, &iommufd, &heap, path);
+		// Use a path whose basename is the kernel vfio cdev form, so the
+		// memfd stands in for vfio0 despite being a regular file
+		assert(mkdtemp(dir));
+		snprintf(proc_path, sizeof(proc_path), "/proc/self/fd/%d", g_memfd);
+		snprintf(path, sizeof(path), "%s/vfio0", dir);
+		assert(!symlink(proc_path, path));
+		err = nvme_controller_open_dmamem_vfio(&ctrlr, &vfio, &iommufd, &heap, 0, path);
+		unlink(path);
+		rmdir(dir);
 		break;
 
 	case BACKING_TYPE1:

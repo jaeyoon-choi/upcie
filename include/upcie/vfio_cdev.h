@@ -32,14 +32,69 @@ struct vfio_cdev {
 };
 
 /**
+ * Classify a vfio cdev name
+ *
+ * The kernel names the cdev nodes vfioN and noiommu-vfioN. Anything else is
+ * unknown, so a path that goes through a symlink or /proc/self/fd cannot be
+ * classified by name.
+ *
+ * @return 1 for noiommu-vfioN, 0 for vfioN, -1 when the name is not recognized
+ */
+static inline int
+vfio_cdev_name_is_noiommu(const char *name)
+{
+	const char *base;
+	const char *p;
+
+	if (!name) {
+		return -1;
+	}
+	base = strrchr(name, '/');
+	base = base ? base + 1 : name;
+
+	if (!strncmp(base, "noiommu-vfio", 12)) {
+		p = base + 12;
+		if (!*p) {
+			return -1;
+		}
+		while (*p) {
+			if (*p < '0' || *p > '9') {
+				return -1;
+			}
+			++p;
+		}
+		return 1;
+	}
+	if (!strncmp(base, "vfio", 4)) {
+		p = base + 4;
+		if (!*p) {
+			return -1;
+		}
+		while (*p) {
+			if (*p < '0' || *p > '9') {
+				return -1;
+			}
+			++p;
+		}
+		return 0;
+	}
+
+	return -1;
+}
+
+/**
  * Whether an open vfio device cdev is that of a device without an IOMMU
  *
  * The kernel names such a cdev noiommu-vfioN. The name is read from sysfs by
- * device number, so it is correct for any path the cdev was opened through. `path`
- * is used only when the sysfs entry cannot be read.
+ * device number, so it is correct for any path the cdev was opened through.
+ * Only when sysfs cannot be read, or its link is truncated, is the basename of
+ * `path` tried; the path is accepted only if it is the kernel's vfioN or
+ * noiommu-vfioN form. If neither source identifies the cdev, this treats it as
+ * a device without an IOMMU so the caller attempts physical-address resolution
+ * and fails closed when the device has an IOMMU.
  *
  * @param fd An open vfio device cdev
- * @param path The path it was opened through
+ * @param path The path it was opened through, or NULL
  * @return 1 when the device has no IOMMU, 0 otherwise.
  */
 static inline int
@@ -47,22 +102,40 @@ vfio_cdev_is_noiommu(int fd, const char *path)
 {
 	char link[64] = {0};
 	char target[256] = {0};
-	const char *name = path;
+	int classified = -1;
+	ssize_t n;
 	struct stat st;
 
-	if (!fstat(fd, &st) && S_ISCHR(st.st_mode)) {
+	if (fd >= 0 && !fstat(fd, &st) && S_ISCHR(st.st_mode)) {
 		snprintf(link, sizeof(link), "/sys/dev/char/%u:%u", major(st.st_rdev),
 			 minor(st.st_rdev));
-		if (readlink(link, target, sizeof(target) - 1) > 0) {
-			name = target;
+		n = readlink(link, target, sizeof(target) - 1);
+		if (n > 0 && (size_t)n < sizeof(target) - 1) {
+			target[n] = '\0';
+			classified = vfio_cdev_name_is_noiommu(target);
+			if (classified < 0) {
+				UPCIE_DEBUG("WARN: unexpected vfio cdev name %s", target);
+			}
+		} else if (n == (ssize_t)(sizeof(target) - 1)) {
+			UPCIE_DEBUG("WARN: sysfs link %s was truncated", link);
+		} else {
+			UPCIE_DEBUG("WARN: readlink(%s) failed; errno(%d)", link, errno);
 		}
 	}
 
-	if (strrchr(name, '/')) {
-		name = strrchr(name, '/') + 1;
+	if (classified < 0) {
+		classified = vfio_cdev_name_is_noiommu(path);
+		if (classified >= 0) {
+			UPCIE_DEBUG("WARN: classifying vfio cdev by path %s; sysfs was unreliable",
+				    path);
+		}
+	}
+	if (classified < 0) {
+		UPCIE_DEBUG("WARN: cannot classify vfio cdev; treating it as noiommu");
+		return 1;
 	}
 
-	return !strncmp(name, "noiommu-", 8);
+	return classified;
 }
 
 /**

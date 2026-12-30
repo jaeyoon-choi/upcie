@@ -212,7 +212,7 @@ main(int argc, char *argv[])
 		goto out_admin_dmem;
 	}
 
-	err = nvme_controller_open_dmamem_vfio(&ctrlr, &nvme_ctx, &iommufd, &admin_heap, argv[1]);
+	err = nvme_controller_open_dmamem_vfio(&ctrlr, &nvme_ctx, &iommufd, &admin_heap, 0, argv[1]);
 	if (err) {
 		fprintf(stderr, "FAIL: nvme_controller_open_dmamem_vfio err(%d)\n", err);
 		goto out_admin_heap;

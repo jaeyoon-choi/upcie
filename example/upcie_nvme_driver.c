@@ -427,7 +427,7 @@ nvme_open_iommufd(struct nvme *nvme, const char *bdf)
 
 	nvme_dmamem_vfio_ctx_init(&nvme->attach.iommufd);
 	err = nvme_controller_open_dmamem_vfio(&nvme->ctrlr, &nvme->attach.iommufd, &nvme->iommufd,
-					       &nvme->heap, cdev_path);
+					       &nvme->heap, 0, cdev_path);
 	if (err) {
 		printf("FAILED: nvme_controller_open_dmamem_vfio(%s); err(%d)\n", cdev_path, err);
 		return err;

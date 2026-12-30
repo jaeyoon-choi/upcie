@@ -80,6 +80,7 @@ cutest_sources = files(
   'test_cudamem_nvme_readwrite.c',
   'test_dmamem_cuda_registry_suballoc.c',
   'test_dmamem_cuda_iommu_map_pa_nvme_readwrite.c',
+  'test_dmamem_cuda_noiommu.c',
 )
 
 # Tests depending on linking with CUDA and compiled CUDA kernels
@@ -104,6 +105,9 @@ if cuda_dep.found()
       dependencies: [cuda_dep],
       install: true,
     )
+    if bin_name == 'test_dmamem_cuda_noiommu'
+      test(bin_name, exe)
+    endif
   endforeach
 
   nvme_cuda_kernels_obj = custom_target(

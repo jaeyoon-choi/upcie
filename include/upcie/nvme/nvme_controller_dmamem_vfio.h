@@ -231,13 +231,23 @@ nvme_qpair_dmamem_term(struct nvme_qpair *qp, struct dmamem_heap *heap, size_t s
  *                        The heap must outlive the controller; its SQ/CQ
  *                        offsets are stored in ctx and freed by
  *                        nvme_controller_close_dmamem_vfio.
+ * @param va_bits         Bits of device VA space for the physical-address LUT,
+ *                        0 for the library default.
  * @param vfio_device_path Path to the vfio cdev, e.g. /dev/vfio/devices/vfio3.
+ *
+ * When the device has no IOMMU the heap dmamem is switched to physical-address
+ * translation after the attach. The switch cannot be undone: if open fails
+ * after it, heap->dmem->translator == DMAMEM_XLATE_LUT and
+ * heap->dmem->iommufd != NULL show that the heap is resolved, and it cannot be
+ * reused with a controller behind an IOMMU. A controller behind an IOMMU
+ * refuses an already resolved heap, and a controller without an IOMMU refuses
+ * an arithmetic heap that still has live allocations.
  *
  * @return 0 on success, negative errno on error.
  */
 static inline int
 nvme_controller_open_dmamem_vfio(struct nvme_controller *ctrlr, struct nvme_dmamem_vfio_ctx *ctx,
-			    struct iommufd *iommufd, struct dmamem_heap *heap,
+			    struct iommufd *iommufd, struct dmamem_heap *heap, int va_bits,
 			    const char *vfio_device_path)
 {
 	uint64_t sq_iova = 0, cq_iova = 0;
@@ -247,7 +257,7 @@ nvme_controller_open_dmamem_vfio(struct nvme_controller *ctrlr, struct nvme_dmam
 	int aq_alive;
 	int err;
 
-	if (!ctrlr || !ctx || !iommufd || !heap || !vfio_device_path) {
+	if (!ctrlr || !ctx || !iommufd || !heap || !heap->dmem || !vfio_device_path) {
 		return -EINVAL;
 	}
 
@@ -260,6 +270,21 @@ nvme_controller_open_dmamem_vfio(struct nvme_controller *ctrlr, struct nvme_dmam
 	err = vfio_cdev_open(vfio_device_path, &ctx->dev);
 	if (err) {
 		UPCIE_DEBUG("FAILED: vfio_cdev_open('%s'); err(%d)", vfio_device_path, err);
+		goto fail;
+	}
+
+	if (ctx->dev.noiommu) {
+		if (DMAMEM_XLATE_ARITHMETIC == heap->dmem->translator &&
+		    dmamem_heap_has_allocations(heap)) {
+			UPCIE_DEBUG("FAILED: heap has live allocations and cannot switch to "
+				    "physical addresses");
+			err = -EBUSY;
+			goto fail;
+		}
+	} else if (DMAMEM_XLATE_LUT == heap->dmem->translator && heap->dmem->iommufd) {
+		UPCIE_DEBUG("FAILED: heap is resolved to physical addresses for a device "
+			    "with an IOMMU");
+		err = -EBUSY;
 		goto fail;
 	}
 
@@ -279,7 +304,7 @@ nvme_controller_open_dmamem_vfio(struct nvme_controller *ctrlr, struct nvme_dmam
 	// Without an IOMMU the controller uses the addresses it is given as physical
 	// addresses, so an IOVA of the heap would make it DMA to unrelated memory
 	if (ctx->dev.noiommu) {
-		err = dmamem_resolve_noiommu(heap->dmem);
+		err = dmamem_resolve_noiommu(heap->dmem, va_bits);
 		if (err) {
 			UPCIE_DEBUG("FAILED: dmamem_resolve_noiommu(); err(%d)", err);
 			goto fail;

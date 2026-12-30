@@ -305,7 +305,7 @@ rte_init(struct rte *rte, const char *bdf, const char *cdev)
 	/* Attach before reserving or mapping; see the phase note up top. */
 	nvme_dmamem_vfio_ctx_init(&rte->ctx);
 	err = nvme_controller_open_dmamem_vfio(&rte->ctrlr, &rte->ctx, &rte->iommufd,
-					       &rte->host_heap, cdev);
+					       &rte->host_heap, 0, cdev);
 	if (err) {
 		printf("FAILED: nvme_controller_open_dmamem_vfio(%s); err(%d)\n", cdev, err);
 		return err;

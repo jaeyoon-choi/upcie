@@ -106,8 +106,9 @@ struct vfio_container;
  *
  * At most one of iommufd or vfio_container is set, identifying the
  * kernel API that installed the mapping and, on destroy, the unmap
- * ioctl to invoke. LUT-translator dmamems have neither set; no mapping
- * was installed and destroy has nothing to undo.
+ * ioctl to invoke. A LUT-translator dmamem keeps iommufd set when it was
+ * resolved from an IOAS mapping; a LUT-translator dmamem without a mapping
+ * has neither set and destroy has nothing to undo.
  */
 struct dmamem {
 	int fd;             ///< memfd or dma-buf when owned=1; -1 when wrapping
@@ -117,7 +118,7 @@ struct dmamem {
 	size_t hugepgsz;    ///< Hugepage size of the backing; 0 when it is not hugepages
 	uint64_t base_iova; ///< Base IOVA of the installed mapping
 	struct iommufd
-		*iommufd; ///< Not owned; caller lifetime; carries the IOAS id. NULL for type1/LUT.
+		*iommufd; ///< Not owned; caller lifetime; carries the IOAS id. NULL for type1 and unmapped LUT.
 	struct vfio_container
 		*vfio_container; ///< Not owned; caller lifetime. NULL for iommufd and LUT.
 	enum dmamem_backing backing;
@@ -257,21 +258,27 @@ dmamem_va_to_iova(struct dmamem *dmem, void *vaddr)
  * attached to the IOAS, so call this after the attach and before the first address
  * is given to a device. Nothing may be allocated from a dmamem_heap over the dmamem
  * yet: an address computed before the switch is an IOVA, and an allocation
- * made before it may cross a hugepage.
+ * made before it may cross a hugepage. The switch cannot be undone.
  *
- * A dmamem that already translates through a LUT is left as it is. The
- * registry is adopt-only, so dmamem_register() does not work on the result.
+ * A dmamem that already translates through a LUT is left as it is, after
+ * the same validation: it still needs the iommufd mapping and an aligned
+ * base IOVA. The registry adopts the hugepage LUT and keeps the host-memory
+ * pagemap populate callback, so dmamem_register() works on the result as it
+ * does on host memory. A dmamem from dmamem_from_dmabuf() has hugepgsz 0 and
+ * is refused; memfd and hostmem_iommufd dmamems keep their hugepage size.
  *
  * @param dmem A dmamem from dmamem_from_memfd() or dmamem_from_hostmem_iommufd()
+ * @param va_bits Bits of device virtual address space for the LUT reservation,
+ *                0 for the library default
  *
  * @return 0 on success, with the dmamem unchanged on error: -EINVAL when it
- * is not a hugepage dmamem mapped through iommufd, -EOPNOTSUPP when a
- * hugepage is not physically contiguous, when no device without an IOMMU is
- * attached, or when the UAPI headers lack the ioctl, other negative errno
- * otherwise.
+ * is not a hugepage dmamem mapped through iommufd or its base IOVA is not
+ * hugepage aligned, -EOPNOTSUPP when a hugepage is not physically contiguous,
+ * when no device without an IOMMU is attached, or when the UAPI headers lack
+ * the ioctl, other negative errno otherwise.
  */
 static inline int
-dmamem_resolve_noiommu(struct dmamem *dmem)
+dmamem_resolve_noiommu(struct dmamem *dmem, int va_bits)
 {
 	struct dmamem_registry registry = {0};
 	uint64_t *phys;
@@ -281,17 +288,18 @@ dmamem_resolve_noiommu(struct dmamem *dmem)
 	if (!dmem) {
 		return -EINVAL;
 	}
+	if (!dmem->iommufd || !dmem->base_va || !dmem->size || !dmem->hugepgsz) {
+		return -EINVAL;
+	}
 	// Already resolved, as when a second controller opens over the same heap
 	if (DMAMEM_XLATE_LUT == dmem->translator) {
 		return 0;
 	}
-	if (!dmem->iommufd || !dmem->base_va || !dmem->size || !dmem->hugepgsz) {
-		return -EINVAL;
-	}
 
 	shift = dmamem_lut_pagesize_shift(dmem->hugepgsz);
 	if (shift < 0 || (dmem->size % dmem->hugepgsz) ||
-	    ((uintptr_t)dmem->base_va % dmem->hugepgsz)) {
+	    ((uintptr_t)dmem->base_va % dmem->hugepgsz) ||
+	    (dmem->base_iova % dmem->hugepgsz)) {
 		return -EINVAL;
 	}
 
@@ -318,8 +326,10 @@ dmamem_resolve_noiommu(struct dmamem *dmem)
 		}
 	}
 
-	// Built in a local registry so that the dmamem is unchanged on error
-	err = dmamem_registry_init(&registry, dmem->hugepgsz, 0, NULL, NULL, NULL, NULL);
+	// Built in a local registry so that the dmamem is unchanged on error.
+	// The pagemap populate keeps dmamem_register() available on the result.
+	err = dmamem_registry_init(&registry, dmem->hugepgsz, va_bits, NULL,
+				   dmamem_hostmem_pagemap_populate, NULL, NULL);
 	if (err) {
 		UPCIE_DEBUG("FAILED: dmamem_registry_init(); err(%d)", err);
 		goto out;
@@ -344,9 +354,9 @@ out:
  * Unmap the dmamem via whichever kernel API installed the mapping and,
  * if the dmamem owns its memfd + CPU view, munmap and close it.
  * Wrapping dmamems (owned=0) leave fd + cpu_va alone since another
- * owner manages their lifetime. LUT-translator dmamems have no mapping
- * to undo and (typically) do not own memory either, so destroy reduces
- * to the trailing memset.
+ * owner manages their lifetime. A LUT-translator dmamem resolved from an
+ * IOAS keeps iommufd set, so destroy still unmaps it; an unmapped LUT
+ * dmamem has nothing to undo and reduces to the trailing memset.
  */
 static inline void
 dmamem_destroy(struct dmamem *dmem)

@@ -113,6 +113,25 @@ dmamem_heap_term(struct dmamem_heap *heap)
 }
 
 /**
+ * Whether any block in the heap is currently allocated.
+ */
+static inline int
+dmamem_heap_has_allocations(const struct dmamem_heap *heap)
+{
+	const struct dmamem_heap_block *b;
+
+	if (!heap) {
+		return 0;
+	}
+	for (b = heap->freelist; b; b = b->next) {
+		if (!b->free) {
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/**
  * The span within which the heap can promise contiguous DMA addresses, or 0
  * when the whole dmamem is one contiguous range.
  */

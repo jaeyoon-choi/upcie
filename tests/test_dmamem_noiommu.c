@@ -33,6 +33,25 @@
 		}                                                                        \
 	} while (0)
 
+static int
+test_vfio_cdev_paths(void)
+{
+	// Without an open cdev, the kernel path form still classifies
+	CHECK(vfio_cdev_is_noiommu(-1, "/dev/vfio/devices/noiommu-vfio0") == 1);
+	CHECK(vfio_cdev_is_noiommu(-1, "/dev/vfio/devices/vfio0") == 0);
+
+	// A symlink or proc fd name is not proof of an IOMMU device, so unknown
+	// names fail closed as noiommu
+	CHECK(vfio_cdev_is_noiommu(-1, "/proc/self/fd/3") == 1);
+	CHECK(vfio_cdev_is_noiommu(-1, NULL) == 1);
+
+	CHECK(vfio_cdev_name_is_noiommu("noiommu-vfio12") == 1);
+	CHECK(vfio_cdev_name_is_noiommu("vfio12") == 0);
+	CHECK(vfio_cdev_name_is_noiommu("by-path/0000:00:01.0") == -1);
+
+	return 0;
+}
+
 #ifdef IOMMU_IOAS_NOIOMMU_GET_PA
 
 /// Physical address of each hugepage: not in order and not adjacent, as on a real host
@@ -147,9 +166,10 @@ test_resolve(struct iommufd *iommufd, void *mem)
 	g_unmap_calls = 0;
 
 	CHECK(dmamem_offset_to_iova(&dmem, 4096) == BASE_IOVA + 4096);
-	CHECK(dmamem_resolve_noiommu(&dmem) == 0);
+	CHECK(dmamem_resolve_noiommu(&dmem, 0) == 0);
 	CHECK(g_get_pa_calls == NHUGEPAGES);
 	CHECK(dmem.translator == DMAMEM_XLATE_LUT);
+	CHECK(dmem.registry.populate == dmamem_hostmem_pagemap_populate);
 
 	for (size_t i = 0; i < NHUGEPAGES; ++i) {
 		CHECK(dmamem_offset_to_iova(&dmem, i * HUGEPGSZ) == g_phys[i]);
@@ -159,7 +179,7 @@ test_resolve(struct iommufd *iommufd, void *mem)
 	}
 
 	// The same address, however often it is asked for, and no further ioctl
-	CHECK(dmamem_resolve_noiommu(&dmem) == 0);
+	CHECK(dmamem_resolve_noiommu(&dmem, 0) == 0);
 	CHECK(g_get_pa_calls == NHUGEPAGES);
 
 	// A heap over it keeps a queue inside one hugepage, where it is contiguous
@@ -191,28 +211,39 @@ test_refusals(struct iommufd *iommufd, void *mem)
 	// A hugepage that is not one contiguous range cannot be a granule
 	dmamem_fake(&dmem, iommufd, mem);
 	g_contiguous = HUGEPGSZ / 2;
-	CHECK(dmamem_resolve_noiommu(&dmem) == -EOPNOTSUPP);
+	CHECK(dmamem_resolve_noiommu(&dmem, 0) == -EOPNOTSUPP);
 	CHECK(dmem.translator == DMAMEM_XLATE_ARITHMETIC);
 	CHECK(dmamem_offset_to_iova(&dmem, 4096) == BASE_IOVA + 4096);
 	g_contiguous = HUGEPGSZ;
 
 	// What the kernel returns while no device without an IOMMU is attached
 	g_get_pa_errno = EOPNOTSUPP;
-	CHECK(dmamem_resolve_noiommu(&dmem) == -EOPNOTSUPP);
+	CHECK(dmamem_resolve_noiommu(&dmem, 0) == -EOPNOTSUPP);
 	CHECK(dmem.translator == DMAMEM_XLATE_ARITHMETIC);
 	g_get_pa_errno = 0;
 
 	// Not hugepages, or not known to be
 	dmem.hugepgsz = 0;
 	g_get_pa_calls = 0;
-	CHECK(dmamem_resolve_noiommu(&dmem) == -EINVAL);
+	CHECK(dmamem_resolve_noiommu(&dmem, 0) == -EINVAL);
 	CHECK(g_get_pa_calls == 0);
 	dmem.hugepgsz = HUGEPGSZ;
 
-	// Not mapped through iommufd
+	// Base IOVA must be aligned to a hugepage for the per-page lookup
+	dmamem_fake(&dmem, iommufd, mem);
+	dmem.base_iova = BASE_IOVA + 4096;
+	g_get_pa_calls = 0;
+	CHECK(dmamem_resolve_noiommu(&dmem, 0) == -EINVAL);
+	CHECK(g_get_pa_calls == 0);
+	CHECK(dmem.translator == DMAMEM_XLATE_ARITHMETIC);
+
+	// Not mapped through iommufd, including a LUT dmamem without its mapping
+	dmamem_fake(&dmem, iommufd, mem);
 	dmem.iommufd = NULL;
-	CHECK(dmamem_resolve_noiommu(&dmem) == -EINVAL);
-	CHECK(dmamem_resolve_noiommu(NULL) == -EINVAL);
+	CHECK(dmamem_resolve_noiommu(&dmem, 0) == -EINVAL);
+	dmem.translator = DMAMEM_XLATE_LUT;
+	CHECK(dmamem_resolve_noiommu(&dmem, 0) == -EINVAL);
+	CHECK(dmamem_resolve_noiommu(NULL, 0) == -EINVAL);
 
 	return 0;
 }
@@ -233,7 +264,10 @@ main(void)
 	}
 	mem = (void *)(((uintptr_t)raw + HUGEPGSZ - 1) & ~(uintptr_t)(HUGEPGSZ - 1));
 
-	err = test_resolve(&iommufd, mem);
+	err = test_vfio_cdev_paths();
+	if (!err) {
+		err = test_resolve(&iommufd, mem);
+	}
 	if (!err) {
 		err = test_refusals(&iommufd, mem);
 	}
@@ -255,6 +289,9 @@ main(void)
 	struct iommufd iommufd = {.fd = -1, .ioas_id = 1};
 	uint64_t length = HUGEPGSZ, phys = 0;
 
+	if (test_vfio_cdev_paths()) {
+		return 1;
+	}
 	CHECK(iommufd_ioas_noiommu_get_pa(&iommufd, BASE_IOVA, &length, &phys) == -ENOTSUP);
 
 	printf("OK: the UAPI headers have no IOMMU_IOAS_NOIOMMU_GET_PA; checked the stub only\n");

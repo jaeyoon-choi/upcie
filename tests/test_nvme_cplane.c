@@ -300,7 +300,7 @@ runtime_init(struct runtime *rt, const char *bdf, enum runtime_mode mode)
 
 		nvme_dmamem_vfio_ctx_init(&rt->attach.vfio);
 		err = nvme_controller_open_dmamem_vfio(&rt->ctrlr, &rt->attach.vfio, &rt->iommufd,
-						       &rt->heap, cdev);
+						       &rt->heap, 0, cdev);
 		if (err) {
 			printf("# FAILED: nvme_controller_open_dmamem_vfio(%s); err(%d)\n", cdev,
 			       err);

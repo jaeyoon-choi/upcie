@@ -117,7 +117,9 @@ cudamem_heap_term(struct cudamem_heap *heap)
 	}
 	cudamem_heap_empty_freelist(heap->freelist);
 	free(heap->phys_lut);
-	cuMemFree((CUdeviceptr)heap->vaddr);
+	if (heap->vaddr) {
+		cuMemFree((CUdeviceptr)heap->vaddr);
+	}
 }
 
 /**
@@ -167,6 +169,8 @@ cudamem_heap_alloc(struct cudamem_heap *heap, size_t size, struct cudamem_config
 		err = -errno;
 		UPCIE_DEBUG("FAILED: malloc(freelist), errno: %d", err);
 		cuMemFree(vaddr);
+		heap->vaddr = 0;
+		heap->size = 0;
 		return err;
 	}
 

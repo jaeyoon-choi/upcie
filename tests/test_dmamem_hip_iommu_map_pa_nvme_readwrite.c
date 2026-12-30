@@ -311,7 +311,7 @@ rte_init(struct rte *rte, const char *bdf, const char *cdev)
 	/* Opened before the window is reserved and the heap is mapped; see the file comment. */
 	nvme_dmamem_vfio_ctx_init(&rte->ctx);
 	err = nvme_controller_open_dmamem_vfio(&rte->ctrlr, &rte->ctx, &rte->iommufd,
-					       &rte->host_heap, cdev);
+					       &rte->host_heap, 0, cdev);
 	if (err) {
 		printf("FAILED: nvme_controller_open_dmamem_vfio(%s); err(%d)\n", cdev, err);
 		return err;

@@ -124,7 +124,7 @@ main(int argc, char *argv[])
 		goto out_dmamem;
 	}
 
-	err = nvme_controller_open_dmamem_vfio(&ctrlr, &ctx, &iommufd, &heap, cdev_path);
+	err = nvme_controller_open_dmamem_vfio(&ctrlr, &ctx, &iommufd, &heap, 0, cdev_path);
 	if (err) {
 		fprintf(stderr, "FAIL: nvme_controller_open_dmamem_vfio() err(%d): %s\n", err,
 			strerror(-err));
